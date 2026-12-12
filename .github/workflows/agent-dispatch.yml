@@ -11,7 +11,8 @@ name: Agent dispatch (shared)
 #   worker:codex-api    Codex on an OpenAI API key
 #   worker:ollama       Codex against a local Ollama model (later lane)
 #
-# The worker label picks the runner label of the same name inside the runner group.
+# The worker label picks the runner label ebl-<lane> (for example ebl-claude-sub) inside the
+# runner group. Runners need only git and the lane's CLI; GitHub API calls use github-script.
 # The agent edits and commits on a branch. This workflow, not the agent, pushes the
 # branch and opens a draft pull request that closes the issue, using a GitHub App
 # token so the pull request's own checks run. A person reviews and merges.
@@ -67,7 +68,7 @@ jobs:
           contains(github.event.issue.labels.*.name, 'worker:ollama')))
     runs-on:
       group: ${{ inputs.runner-group }}
-      labels: ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || 'ollama' }}
+      labels: ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'ebl-claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'ebl-claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'ebl-codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'ebl-codex-api') || 'ebl-ollama' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
       group: agent-${{ github.repository }}-issue-${{ github.event.issue.number }}
@@ -98,13 +99,27 @@ jobs:
           permission-pull-requests: write
 
       - name: Mark the issue as being worked
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: |
-          gh label create agent-working -R "$REPO" --color FBCA04 --description "An agent runner is working this issue" 2>/dev/null || true
-          gh label create agent-failed -R "$REPO" --color D93F0B --description "The last agent run failed; see the issue comments" 2>/dev/null || true
-          gh issue edit "$ISSUE_NUMBER" -R "$REPO" --remove-label agent-ready --remove-label agent-failed --add-label agent-working
-          gh issue comment "$ISSUE_NUMBER" -R "$REPO" --body "Started on the \`$WORKER\` runner. Run: $RUN_URL"
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            const labels = [
+              ['agent-working', 'FBCA04', 'An agent runner is working this issue'],
+              ['agent-failed', 'D93F0B', 'The last agent run failed; see the issue comments'],
+            ];
+            for (const [name, color, description] of labels) {
+              try { await github.rest.issues.createLabel({ owner, repo, name, color, description }); }
+              catch (e) { if (e.status !== 422) throw e; }
+            }
+            for (const name of ['agent-ready', 'agent-failed']) {
+              try { await github.rest.issues.removeLabel({ owner, repo, issue_number, name }); }
+              catch (e) { if (e.status !== 404) throw e; }
+            }
+            await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ['agent-working'] });
+            await github.rest.issues.createComment({ owner, repo, issue_number,
+              body: `Started on the \`${process.env.WORKER}\` runner. Run: ${process.env.RUN_URL}` });
 
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -114,22 +129,37 @@ jobs:
           # The agent gets no stored credentials; this workflow pushes later.
           persist-credentials: false
 
-      - name: Create the work branch
-        id: branch
+      - name: Pick the branch name and commit identity
+        id: names
+        uses: actions/github-script@v9
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const slug = process.env.ISSUE_TITLE.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'work';
+            let branch = `ebl/${process.env.ISSUE_NUMBER}-${slug}`;
+            try {
+              await github.rest.repos.getBranch({ owner, repo, branch });
+              branch = `${branch}-${context.runId}`;
+            } catch (e) { if (e.status !== 404) throw e; }
+            const bot = `${process.env.APP_SLUG}[bot]`;
+            const { data: user } = await github.rest.users.getByUsername({ username: bot });
+            core.setOutput('branch', branch);
+            core.setOutput('git-name', bot);
+            core.setOutput('git-email', `${user.id}+${bot}@users.noreply.github.com`);
+
+      - name: Create the work branch
+        env:
+          BRANCH: ${{ steps.names.outputs.branch }}
+          GIT_NAME: ${{ steps.names.outputs.git-name }}
+          GIT_EMAIL: ${{ steps.names.outputs.git-email }}
         run: |
-          slug=$(printf '%s' "$ISSUE_TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40 | sed -E 's/-+$//')
-          branch="ebl/${ISSUE_NUMBER}-${slug:-work}"
-          if gh api "repos/$REPO/branches/$branch" >/dev/null 2>&1; then
-            branch="${branch}-${GITHUB_RUN_ID}"
-          fi
-          git checkout -b "$branch"
-          bot_id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          echo "name=$branch" >> "$GITHUB_OUTPUT"
+          git checkout -b "$BRANCH"
+          git config user.name "$GIT_NAME"
+          git config user.email "$GIT_EMAIL"
 
       - name: Write the prompt
         run: |
@@ -191,30 +221,53 @@ jobs:
             echo "::error::The agent changed workflow files; this lane does not push those."; exit 1
           fi
 
-      - name: Push the branch and open a draft pull request
+      - name: Push the branch
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          BRANCH: ${{ steps.branch.outputs.name }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ steps.names.outputs.branch }}
         run: |
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          auth=$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)
           git -c http.extraHeader="AUTHORIZATION: basic $auth" push "https://github.com/${REPO}.git" "HEAD:refs/heads/${BRANCH}"
-          {
-            printf 'Closes #%s.\n\n' "$ISSUE_NUMBER"
-            printf 'Worked by the `%s` runner. Run: %s\n\n' "$WORKER" "$RUN_URL"
-            printf '### What the agent says it did\n\n'
-            if [ -s "$RUNNER_TEMP/summary.md" ]; then cat "$RUNNER_TEMP/summary.md"; else echo "(no summary)"; fi
-          } > "$RUNNER_TEMP/pr-body.md"
-          pr_url=$(gh pr create -R "$REPO" --draft --base "$BASE_BRANCH" --head "$BRANCH" --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/pr-body.md")
-          gh issue comment "$ISSUE_NUMBER" -R "$REPO" --body "Draft pull request: $pr_url"
+
+      - name: Open a draft pull request
+        uses: actions/github-script@v9
+        env:
+          BRANCH: ${{ steps.names.outputs.branch }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            const summaryFile = `${process.env.RUNNER_TEMP}/summary.md`;
+            const summary = fs.existsSync(summaryFile) && fs.readFileSync(summaryFile, 'utf8').trim();
+            const body = [
+              `Closes #${issue_number}.`,
+              '',
+              `Worked by the \`${process.env.WORKER}\` runner. Run: ${process.env.RUN_URL}`,
+              '',
+              '### What the agent says it did',
+              '',
+              summary || '(no summary)',
+            ].join('\n');
+            const { data: pr } = await github.rest.pulls.create({ owner, repo, draft: true,
+              title: process.env.ISSUE_TITLE, head: process.env.BRANCH, base: process.env.BASE_BRANCH, body });
+            await github.rest.issues.createComment({ owner, repo, issue_number, body: `Draft pull request: ${pr.html_url}` });
 
       - name: Clear the working label
         if: always() && steps.app.outputs.token != ''
+        uses: actions/github-script@v9
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
           JOB_STATUS: ${{ job.status }}
-        run: |
-          gh issue edit "$ISSUE_NUMBER" -R "$REPO" --remove-label agent-working || true
-          if [ "$JOB_STATUS" != success ]; then
-            gh issue edit "$ISSUE_NUMBER" -R "$REPO" --add-label agent-failed || true
-            gh issue comment "$ISSUE_NUMBER" -R "$REPO" --body "The \`$WORKER\` run ended without a pull request ($JOB_STATUS). Log: $RUN_URL. Add \`agent-ready\` again to retry." || true
-          fi
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            try { await github.rest.issues.removeLabel({ owner, repo, issue_number, name: 'agent-working' }); }
+            catch (e) { core.warning(`Could not remove agent-working: ${e.message}`); }
+            if (process.env.JOB_STATUS !== 'success') {
+              await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ['agent-failed'] });
+              await github.rest.issues.createComment({ owner, repo, issue_number,
+                body: `The \`${process.env.WORKER}\` run ended without a pull request (${process.env.JOB_STATUS}). Log: ${process.env.RUN_URL}. Add \`agent-ready\` again to retry.` });
+            }
