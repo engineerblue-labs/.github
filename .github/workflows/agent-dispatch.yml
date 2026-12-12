@@ -1,0 +1,467 @@
+name: Agent dispatch (shared)
+
+# Sends a labeled issue to an agent worker on the org's self-hosted runners.
+#
+# A repo opts in with a small caller workflow (see workflow-templates/agent-dispatch.yml).
+# The job starts when an issue carries the ready label plus exactly one worker label:
+#
+#   worker:claude-sub   Claude Code on a Claude subscription login
+#   worker:claude-api   Claude Code on an Anthropic API key
+#   worker:codex-sub    Codex on a ChatGPT subscription login
+#   worker:codex-api    Codex on an OpenAI API key
+#   worker:ollama       Codex against a local Ollama model (later lane)
+#   worker:noop         No model at all: a smoke test of the whole flow (see below)
+#
+# The worker label picks the runner label ebl-<lane> (for example ebl-claude-sub) inside the
+# runner group. The noop lane has no runners of its own: it runs on the runner label in the
+# `noop-runner-label` input (default ebl-claude-sub), lists the repository, commits a small
+# run log on a branch and opens a draft pull request, with the same labels, comments and
+# Projects status as a real run. Set `runner-group` to an empty string to use runners
+# registered to the repository instead of an org runner group (for example in runner-smoke). Runners need only git and the lane's CLI; GitHub API calls use github-script.
+# The agent edits and commits on a branch. This workflow, not the agent, pushes the
+# branch and opens a draft pull request that closes the issue, using a GitHub App
+# token so the pull request's own checks run. A person reviews and merges.
+#
+# Credentials are kept apart:
+#   - runner registration lives only on the runner host (a separate runner App)
+#   - provider tokens and keys are org secrets; each run gets only its own lane's one
+#     (the Codex subscription login is a file on the codex-sub runner's own volume)
+#   - the agent GitHub App's client ID and private key are org secrets
+#
+# Guardrails: only an org member with write access to the repo can start a run; one run
+# per issue at a time; per-lane turn, budget and time limits (input `limits`); the agent
+# never gets GitHub credentials and cannot change .github/workflows.
+#
+# Codex subscription runs are one at a time per ChatGPT login because each codex-sub
+# runner has its own login and runs one job. GitHub queues further codex-sub jobs until
+# that runner is free. (A concurrency group is not used for this: GitHub keeps only one
+# pending run per group and cancels the rest, which would drop issues.)
+
+on:
+  workflow_call:
+    inputs:
+      runner-group:
+        description: Runner group that holds the agent runners. Empty means runners registered to the repository.
+        type: string
+        default: ebl-agents
+      noop-runner-label:
+        description: Runner label the noop smoke-test lane runs on
+        type: string
+        default: ebl-claude-sub
+      timeout-minutes:
+        description: Longest the whole job may take (the agent step has its own per-lane limit)
+        type: number
+        default: 90
+      limits:
+        description: >-
+          Per-lane limits as JSON: turns (Claude Code), budget-usd (Claude Code on an API key)
+          and minutes (any lane).
+        type: string
+        default: >-
+          {"claude-sub": {"turns": 60, "minutes": 60},
+           "claude-api": {"turns": 40, "budget-usd": 5, "minutes": 45},
+           "codex-sub": {"minutes": 60},
+           "codex-api": {"minutes": 45},
+           "ollama": {"minutes": 60},
+           "noop": {"minutes": 5}}
+    secrets:
+      EBL_AGENT_APP_CLIENT_ID:
+        description: Client ID of the org's agent GitHub App
+        required: true
+      EBL_AGENT_APP_PRIVATE_KEY:
+        description: Private key (PEM) of the org's agent GitHub App
+        required: true
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Claude subscription token from `claude setup-token` (claude-sub lane only)
+        required: false
+      ANTHROPIC_API_KEY:
+        description: Anthropic API key (claude-api lane only)
+        required: false
+      OPENAI_API_KEY:
+        description: OpenAI API key (codex-api lane only)
+        required: false
+
+jobs:
+  work:
+    name: "#${{ github.event.issue.number }} on ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || (contains(github.event.issue.labels.*.name, 'worker:ollama') && 'ollama') || (contains(github.event.issue.labels.*.name, 'worker:noop') && 'noop') || 'none' }}"
+    # Start only when a person adds the ready label or a worker label, the issue then has
+    # the ready label and exactly one worker label, it is not already being worked, and
+    # the repository is private (self-hosted runners never serve public repos).
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.action == 'labeled' &&
+      github.event.repository.private &&
+      github.event.sender.type == 'User' &&
+      (github.event.label.name == 'agent-ready' || startsWith(github.event.label.name, 'worker:')) &&
+      contains(github.event.issue.labels.*.name, 'agent-ready') &&
+      !contains(github.event.issue.labels.*.name, 'agent-working') &&
+      contains(fromJSON('["true|false|false|false|false|false","false|true|false|false|false|false","false|false|true|false|false|false","false|false|false|true|false|false","false|false|false|false|true|false","false|false|false|false|false|true"]'),
+        format('{0}|{1}|{2}|{3}|{4}|{5}',
+          contains(github.event.issue.labels.*.name, 'worker:claude-sub'),
+          contains(github.event.issue.labels.*.name, 'worker:claude-api'),
+          contains(github.event.issue.labels.*.name, 'worker:codex-sub'),
+          contains(github.event.issue.labels.*.name, 'worker:codex-api'),
+          contains(github.event.issue.labels.*.name, 'worker:ollama'),
+          contains(github.event.issue.labels.*.name, 'worker:noop')))
+    # An org runner group plus the lane's label, or (runner-group empty) repository runners with that label.
+    runs-on: ${{ inputs.runner-group != '' && fromJSON(format('{{"group":"{0}","labels":["{1}"]}}', inputs.runner-group, (contains(github.event.issue.labels.*.name, 'worker:noop') && inputs.noop-runner-label) || (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'ebl-claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'ebl-claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'ebl-codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'ebl-codex-api') || 'ebl-ollama')) || fromJSON(format('["self-hosted","{0}"]', (contains(github.event.issue.labels.*.name, 'worker:noop') && inputs.noop-runner-label) || (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'ebl-claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'ebl-claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'ebl-codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'ebl-codex-api') || 'ebl-ollama')) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: agent-${{ github.repository }}-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      WORKER: ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || (contains(github.event.issue.labels.*.name, 'worker:ollama') && 'ollama') || 'noop' }}
+      REPO: ${{ github.repository }}
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      ISSUE_TITLE: ${{ github.event.issue.title }}
+      ISSUE_BODY: ${{ github.event.issue.body }}
+      ISSUE_URL: ${{ github.event.issue.html_url }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Get a GitHub App token for this repository
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          # No workflows permission: a push that changes .github/workflows is refused.
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          # To check that the person who added the label is an org member,
+          # and to move the issue's Status on the org's Projects.
+          permission-members: read
+          permission-organization-projects: write
+
+      - name: Check who started the run
+        id: who
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const username = context.payload.sender.login;
+            let member = false;
+            try {
+              await github.rest.orgs.checkMembershipForUser({ org: owner, username });
+              member = true;
+            } catch (e) {
+              if (e.status === 403) {
+                core.setFailed('The agent App cannot read org members. Give it Organization > Members: read.');
+                return;
+              }
+              if (e.status !== 404 && e.status !== 302) throw e;
+            }
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+            const write = ['admin', 'maintain', 'write'].includes(data.role_name)
+              || ['admin', 'write'].includes(data.permission);
+            core.setOutput('allowed', member && write ? 'true' : 'false');
+            if (!(member && write)) {
+              core.setFailed(`${username} is not an org member with write access to ${repo}, so no agent was started.`);
+            }
+
+      - name: Read this lane's limits
+        id: limits
+        uses: actions/github-script@v9
+        env:
+          LIMITS: ${{ inputs.limits }}
+        with:
+          script: |
+            const all = JSON.parse(process.env.LIMITS);
+            const lane = all[process.env.WORKER] || {};
+            core.setOutput('turns', String(lane.turns ?? 60));
+            core.setOutput('budget-usd', lane['budget-usd'] == null ? '' : String(lane['budget-usd']));
+            core.setOutput('minutes', String(lane.minutes ?? 60));
+
+      - name: Write the Projects status helper
+        run: |
+          cat > "$RUNNER_TEMP/ebl-project-status.js" <<'JS'
+          // Sets the Status field of this issue on every org Project it is on.
+          // `wanted` lists acceptable option names in order, for example ['In progress', 'Active'].
+          // Anything missing (no org project, no Status field, no matching option) is skipped quietly.
+          module.exports = async ({ github, core, owner, repo, issue_number, wanted }) => {
+            try {
+              const q = `query($owner: String!, $repo: String!, $n: Int!) {
+                repository(owner: $owner, name: $repo) { issue(number: $n) { projectItems(first: 20) { nodes {
+                  id
+                  project { id title owner { __typename }
+                    field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } }
+                } } } } }`;
+              const r = await github.graphql(q, { owner, repo, n: issue_number });
+              const items = r.repository.issue.projectItems.nodes || [];
+              for (const item of items) {
+                const p = item.project;
+                if (!p || p.owner.__typename !== 'Organization' || !p.field) continue;
+                const lower = wanted.map((w) => w.toLowerCase());
+                const option = p.field.options
+                  .map((o) => ({ o, i: lower.indexOf(o.name.toLowerCase()) }))
+                  .filter((x) => x.i >= 0).sort((a, b) => a.i - b.i)[0]?.o;
+                if (!option) continue;
+                await github.graphql(`mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) {
+                  updateProjectV2ItemFieldValue(input: { projectId: $p, itemId: $i, fieldId: $f,
+                    value: { singleSelectOptionId: $o } }) { projectV2Item { id } } }`,
+                  { p: p.id, i: item.id, f: p.field.id, o: option.id });
+                core.info(`Set Status to "${option.name}" on project "${p.title}".`);
+              }
+            } catch (e) {
+              core.warning(`Could not update the Projects status: ${e.message}`);
+            }
+          };
+          JS
+
+      - name: Mark the issue as being worked
+        id: mark
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            const labels = [
+              ['agent-working', 'FBCA04', 'An agent runner is working this issue'],
+              ['agent-failed', 'D93F0B', 'The last agent run failed; see the issue comments'],
+            ];
+            for (const [name, color, description] of labels) {
+              try { await github.rest.issues.createLabel({ owner, repo, name, color, description }); }
+              catch (e) { if (e.status !== 422) throw e; }
+            }
+            for (const name of ['agent-ready', 'agent-failed']) {
+              try { await github.rest.issues.removeLabel({ owner, repo, issue_number, name }); }
+              catch (e) { if (e.status !== 404) throw e; }
+            }
+            await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ['agent-working'] });
+            await github.rest.issues.createComment({ owner, repo, issue_number,
+              body: `Started in the \`${process.env.WORKER}\` pool (runner \`${process.env.RUNNER_NAME}\`). Run: ${process.env.RUN_URL}` });
+            await require(`${process.env.RUNNER_TEMP}/ebl-project-status.js`)(
+              { github, core, owner, repo, issue_number, wanted: ['In progress', 'Active'] });
+
+      - name: Check out the repository
+        id: checkout
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+          # The agent gets no stored credentials; this workflow pushes later.
+          persist-credentials: false
+
+      - name: Pick the branch name and commit identity
+        id: names
+        uses: actions/github-script@v9
+        env:
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const slug = process.env.ISSUE_TITLE.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '') || 'work';
+            let branch = `ebl/${process.env.ISSUE_NUMBER}-${slug}`;
+            try {
+              await github.rest.repos.getBranch({ owner, repo, branch });
+              branch = `${branch}-${context.runId}`;
+            } catch (e) { if (e.status !== 404) throw e; }
+            const bot = `${process.env.APP_SLUG}[bot]`;
+            const { data: user } = await github.rest.users.getByUsername({ username: bot });
+            core.setOutput('branch', branch);
+            core.setOutput('git-name', bot);
+            core.setOutput('git-email', `${user.id}+${bot}@users.noreply.github.com`);
+
+      - name: Create the work branch
+        id: branch
+        env:
+          BRANCH: ${{ steps.names.outputs.branch }}
+          GIT_NAME: ${{ steps.names.outputs.git-name }}
+          GIT_EMAIL: ${{ steps.names.outputs.git-email }}
+        run: |
+          git checkout -b "$BRANCH"
+          git config user.name "$GIT_NAME"
+          git config user.email "$GIT_EMAIL"
+
+      - name: Write the prompt
+        id: prompt
+        run: |
+          {
+            printf 'Work on GitHub issue #%s in %s.\n\n' "$ISSUE_NUMBER" "$REPO"
+            printf 'Title: %s\n\n' "$ISSUE_TITLE"
+            printf 'Issue body:\n%s\n\n' "$ISSUE_BODY"
+            cat <<'RULES'
+          How to work:
+          - Follow AGENTS.md and CLAUDE.md in this repository if they exist.
+          - Stay within the issue's scope. If the issue is unclear or blocked, make no changes and explain why in your final message.
+          - Make the change on the current branch, run the project's tests and checks, and commit with clear messages.
+          - Do not push, do not open pull requests, and do not change anything under .github/workflows.
+          - End with a short summary of what you changed, how you tested it, and anything a reviewer should check.
+          RULES
+          } > "$RUNNER_TEMP/prompt.md"
+
+      - name: Run the agent
+        id: agent
+        timeout-minutes: ${{ fromJSON(steps.limits.outputs.minutes) }}
+        env:
+          MAX_TURNS: ${{ steps.limits.outputs.turns }}
+          BUDGET_USD: ${{ steps.limits.outputs.budget-usd }}
+          # Each lane gets only its own secret. Empty means "use what the runner already has".
+          EBL_SECRET_CLAUDE_TOKEN: ${{ env.WORKER == 'claude-sub' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          EBL_SECRET_ANTHROPIC_KEY: ${{ env.WORKER == 'claude-api' && secrets.ANTHROPIC_API_KEY || '' }}
+          EBL_SECRET_OPENAI_KEY: ${{ env.WORKER == 'codex-api' && secrets.OPENAI_API_KEY || '' }}
+        run: |
+          summary="$RUNNER_TEMP/summary.md"
+          prompt="$(cat "$RUNNER_TEMP/prompt.md")"
+          die() { echo "::error::$1"; printf '%s\n' "$1" > "$RUNNER_TEMP/error.txt"; exit 1; }
+          [ -n "$EBL_SECRET_CLAUDE_TOKEN" ] && export CLAUDE_CODE_OAUTH_TOKEN="$EBL_SECRET_CLAUDE_TOKEN"
+          [ -n "$EBL_SECRET_ANTHROPIC_KEY" ] && export ANTHROPIC_API_KEY="$EBL_SECRET_ANTHROPIC_KEY"
+          openai_key="$EBL_SECRET_OPENAI_KEY"
+          unset EBL_SECRET_CLAUDE_TOKEN EBL_SECRET_ANTHROPIC_KEY EBL_SECRET_OPENAI_KEY
+          status=0
+          case "$WORKER" in
+            claude-sub)
+              # A subscription lane must never hold an API key (PRD rule).
+              if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ]; then
+                die "The claude-sub runner has an API key in its environment. Remove it."
+              fi
+              [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || die "No Claude subscription token: set the CLAUDE_CODE_OAUTH_TOKEN org secret."
+              claude -p "$prompt" --permission-mode bypassPermissions --max-turns "$MAX_TURNS" \
+                --output-format text > "$summary" || status=$?
+              ;;
+            claude-api)
+              unset CLAUDE_CODE_OAUTH_TOKEN
+              [ -n "${ANTHROPIC_API_KEY:-}" ] || die "No Anthropic API key: set the ANTHROPIC_API_KEY org secret."
+              budget=()
+              [ -n "$BUDGET_USD" ] && budget=(--max-budget-usd "$BUDGET_USD")
+              claude -p "$prompt" --permission-mode bypassPermissions --max-turns "$MAX_TURNS" "${budget[@]}" \
+                --output-format text > "$summary" || status=$?
+              ;;
+            codex-sub|codex-api)
+              if [ "$WORKER" = codex-sub ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; }; then
+                die "The codex-sub runner has an API key in its environment. Remove it."
+              fi
+              if [ -n "$openai_key" ]; then
+                # Log in with the API key into a throwaway Codex home, removed after the run.
+                CODEX_HOME="$(mktemp -d)"; export CODEX_HOME
+                trap 'rm -rf "$CODEX_HOME"' EXIT
+                printf '%s' "$openai_key" | codex login --with-api-key >/dev/null || die "Codex could not log in with the API key."
+              fi
+              unset openai_key
+              codex login status >/dev/null 2>&1 || die "Codex is not logged in on this runner."
+              # The runner container is the sandbox, so Codex's own sandbox is bypassed.
+              codex exec --dangerously-bypass-approvals-and-sandbox --output-last-message "$summary" "$prompt" || status=$?
+              ;;
+            noop)
+              # Smoke test: no model and no secrets. Prove the runner can read the
+              # checkout, commit on the work branch and hand back to the workflow.
+              log=".ebl/runs/issue-${ISSUE_NUMBER}-run-${GITHUB_RUN_ID}.md"
+              mkdir -p "$(dirname "$log")"
+              {
+                printf '# Noop run for issue #%s\n\n' "$ISSUE_NUMBER"
+                printf -- '- Runner: %s (user %s)\n' "$RUNNER_NAME" "$(whoami)"
+                printf -- '- Run: %s\n' "$RUN_URL"
+                printf -- '- Commit checked out: %s\n\n' "$(git rev-parse --short HEAD)"
+                printf 'Top-level files:\n\n```\n'
+                git ls-files | cut -d/ -f1 | sort -u
+                printf '```\n'
+              } > "$log"
+              git add "$log"
+              git commit -q -m "Noop run log for #${ISSUE_NUMBER}" || status=$?
+              printf 'Noop smoke test: no model was called. Wrote `%s` with a listing of the repository.\n' "$log" > "$summary"
+              ;;
+            ollama)
+              codex exec --oss --dangerously-bypass-approvals-and-sandbox --output-last-message "$summary" "$prompt" || status=$?
+              ;;
+            *)
+              die "Unknown worker $WORKER"
+              ;;
+          esac
+          [ "$status" = 0 ] || die "The $WORKER agent exited with code $status."
+
+      - name: Commit anything the agent left uncommitted
+        id: commit
+        run: |
+          die() { echo "::error::$1"; printf '%s\n' "$1" > "$RUNNER_TEMP/error.txt"; exit 1; }
+          git add -A
+          git diff --cached --quiet || git commit -q -m "Work on #${ISSUE_NUMBER}: ${ISSUE_TITLE}"
+          if [ "$(git rev-list --count "origin/${BASE_BRANCH}..HEAD")" = 0 ]; then
+            die "The agent made no commits."
+          fi
+          if git diff --name-only "origin/${BASE_BRANCH}...HEAD" | grep -q '^\.github/workflows/'; then
+            die "The agent changed workflow files; this lane does not push those."
+          fi
+
+      - name: Push the branch
+        id: push
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ steps.names.outputs.branch }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$APP_TOKEN" | base64 -w0)
+          git -c http.extraHeader="AUTHORIZATION: basic $auth" push "https://github.com/${REPO}.git" "HEAD:refs/heads/${BRANCH}"
+
+      - name: Open a draft pull request
+        id: pr
+        uses: actions/github-script@v9
+        env:
+          BRANCH: ${{ steps.names.outputs.branch }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            const summaryFile = `${process.env.RUNNER_TEMP}/summary.md`;
+            const summary = fs.existsSync(summaryFile) && fs.readFileSync(summaryFile, 'utf8').trim();
+            const body = [
+              `Closes #${issue_number}.`,
+              '',
+              `Worked by the \`${process.env.WORKER}\` runner. Run: ${process.env.RUN_URL}`,
+              '',
+              '### What the agent says it did',
+              '',
+              summary || '(no summary)',
+            ].join('\n');
+            const { data: pr } = await github.rest.pulls.create({ owner, repo, draft: true,
+              title: process.env.ISSUE_TITLE, head: process.env.BRANCH, base: process.env.BASE_BRANCH, body });
+            await github.rest.issues.createComment({ owner, repo, issue_number, body: `Draft pull request: ${pr.html_url}` });
+            await require(`${process.env.RUNNER_TEMP}/ebl-project-status.js`)(
+              { github, core, owner, repo, issue_number, wanted: ['In review'] });
+
+      - name: Clear the working label
+        if: always() && steps.app.outputs.token != ''
+        uses: actions/github-script@v9
+        env:
+          JOB_STATUS: ${{ job.status }}
+          ALLOWED: ${{ steps.who.outputs.allowed }}
+          STEPS: ${{ toJSON(steps) }}
+          SENDER: ${{ github.event.sender.login }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const issue_number = Number(process.env.ISSUE_NUMBER);
+            if (process.env.ALLOWED === 'false') {
+              await github.rest.issues.createComment({ owner, repo, issue_number,
+                body: `No agent was started: @${process.env.SENDER} is not an org member with write access to this repository.` });
+              return;
+            }
+            try { await github.rest.issues.removeLabel({ owner, repo, issue_number, name: 'agent-working' }); }
+            catch (e) { core.warning(`Could not remove agent-working: ${e.message}`); }
+            if (process.env.JOB_STATUS === 'success') return;
+            // Name the first step that failed, and the error this workflow wrote for it, if any.
+            const names = { who: 'checking who started the run', limits: 'reading the lane limits',
+              mark: 'marking the issue', checkout: 'checking out the repository', names: 'naming the branch',
+              branch: 'creating the branch', prompt: 'writing the prompt', agent: 'running the agent',
+              commit: 'committing the work', push: 'pushing the branch', pr: 'opening the pull request' };
+            const steps = JSON.parse(process.env.STEPS);
+            const failed = Object.keys(names).find((id) => steps[id] && steps[id].outcome === 'failure');
+            const errFile = `${process.env.RUNNER_TEMP}/error.txt`;
+            const error = fs.existsSync(errFile) ? fs.readFileSync(errFile, 'utf8').trim() : '';
+            const where = failed ? ` while ${names[failed]}` : ` (${process.env.JOB_STATUS})`;
+            await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ['agent-failed'] });
+            await github.rest.issues.createComment({ owner, repo, issue_number, body: [
+              `The \`${process.env.WORKER}\` run stopped${where} and opened no pull request.`,
+              error ? `\n> ${error}\n` : '',
+              `Log: ${process.env.RUN_URL}. Add \`agent-ready\` again to retry.`,
+            ].join('\n') });

@@ -1,0 +1,20 @@
+name: Agent dispatch
+
+# Label an issue agent-ready plus one worker:* label to send it to an agent runner.
+# worker:noop is a smoke test: no model, it commits a small run log and opens a draft PR.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    uses: engineerblue-labs/.github/.github/workflows/agent-dispatch.yml@main
+    secrets: inherit
+    # Optional settings (defaults shown):
+    # with:
+    #   runner-group: ebl-agents          # '' = runners registered to this repo
+    #   noop-runner-label: ebl-claude-sub # where worker:noop runs
+    #   timeout-minutes: 90
