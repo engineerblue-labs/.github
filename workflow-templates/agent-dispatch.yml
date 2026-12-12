@@ -1,0 +1,14 @@
+name: Agent dispatch
+
+# Label an issue agent-ready plus one worker:* label to send it to an agent runner.
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    uses: engineerblue-labs/.github/.github/workflows/agent-dispatch.yml@main
+    secrets: inherit

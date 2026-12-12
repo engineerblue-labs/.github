@@ -1,0 +1,220 @@
+name: Agent dispatch (shared)
+
+# Sends a labeled issue to an agent worker on the org's self-hosted runners.
+#
+# A repo opts in with a small caller workflow (see workflow-templates/agent-dispatch.yml).
+# The job starts when an issue carries the ready label plus exactly one worker label:
+#
+#   worker:claude-sub   Claude Code on a Claude subscription login
+#   worker:claude-api   Claude Code on an Anthropic API key
+#   worker:codex-sub    Codex on a ChatGPT subscription login
+#   worker:codex-api    Codex on an OpenAI API key
+#   worker:ollama       Codex against a local Ollama model (later lane)
+#
+# The worker label picks the runner label of the same name inside the runner group.
+# The agent edits and commits on a branch. This workflow, not the agent, pushes the
+# branch and opens a draft pull request that closes the issue, using a GitHub App
+# token so the pull request's own checks run. A person reviews and merges.
+#
+# Credentials are kept apart:
+#   - runner registration lives only on the runner host
+#   - the provider login or API key lives only in that lane's runner container
+#   - the GitHub App's client ID and private key are Actions secrets passed by the caller
+
+on:
+  workflow_call:
+    inputs:
+      runner-group:
+        description: Runner group that holds the agent runners
+        type: string
+        default: ebl-agents
+      timeout-minutes:
+        description: Longest a single agent run may take
+        type: number
+        default: 90
+      max-turns:
+        description: Turn limit for Claude Code runs
+        type: number
+        default: 60
+    secrets:
+      EBL_AGENT_APP_CLIENT_ID:
+        description: Client ID of the org's agent GitHub App
+        required: true
+      EBL_AGENT_APP_PRIVATE_KEY:
+        description: Private key (PEM) of the org's agent GitHub App
+        required: true
+
+jobs:
+  work:
+    name: "#${{ github.event.issue.number }} on ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || (contains(github.event.issue.labels.*.name, 'worker:ollama') && 'ollama') || 'none' }}"
+    # Start only when a person adds the ready label or a worker label, the issue then has
+    # the ready label and exactly one worker label, it is not already being worked, and
+    # the repository is private (self-hosted runners never serve public repos).
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.action == 'labeled' &&
+      github.event.repository.private &&
+      github.event.sender.type == 'User' &&
+      (github.event.label.name == 'agent-ready' || startsWith(github.event.label.name, 'worker:')) &&
+      contains(github.event.issue.labels.*.name, 'agent-ready') &&
+      !contains(github.event.issue.labels.*.name, 'agent-working') &&
+      contains(fromJSON('["true|false|false|false|false","false|true|false|false|false","false|false|true|false|false","false|false|false|true|false","false|false|false|false|true"]'),
+        format('{0}|{1}|{2}|{3}|{4}',
+          contains(github.event.issue.labels.*.name, 'worker:claude-sub'),
+          contains(github.event.issue.labels.*.name, 'worker:claude-api'),
+          contains(github.event.issue.labels.*.name, 'worker:codex-sub'),
+          contains(github.event.issue.labels.*.name, 'worker:codex-api'),
+          contains(github.event.issue.labels.*.name, 'worker:ollama')))
+    runs-on:
+      group: ${{ inputs.runner-group }}
+      labels: ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || 'ollama' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: agent-${{ github.repository }}-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      WORKER: ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || 'ollama' }}
+      REPO: ${{ github.repository }}
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      ISSUE_TITLE: ${{ github.event.issue.title }}
+      ISSUE_BODY: ${{ github.event.issue.body }}
+      ISSUE_URL: ${{ github.event.issue.html_url }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      MAX_TURNS: ${{ inputs.max-turns }}
+    steps:
+      - name: Get a GitHub App token for this repository
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          # No workflows permission: a push that changes .github/workflows is refused.
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Mark the issue as being worked
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          gh label create agent-working -R "$REPO" --color FBCA04 --description "An agent runner is working this issue" 2>/dev/null || true
+          gh label create agent-failed -R "$REPO" --color D93F0B --description "The last agent run failed; see the issue comments" 2>/dev/null || true
+          gh issue edit "$ISSUE_NUMBER" -R "$REPO" --remove-label agent-ready --remove-label agent-failed --add-label agent-working
+          gh issue comment "$ISSUE_NUMBER" -R "$REPO" --body "Started on the \`$WORKER\` runner. Run: $RUN_URL"
+
+      - name: Check out the repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app.outputs.token }}
+          fetch-depth: 0
+          # The agent gets no stored credentials; this workflow pushes later.
+          persist-credentials: false
+
+      - name: Create the work branch
+        id: branch
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          slug=$(printf '%s' "$ISSUE_TITLE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//' | cut -c1-40 | sed -E 's/-+$//')
+          branch="ebl/${ISSUE_NUMBER}-${slug:-work}"
+          if gh api "repos/$REPO/branches/$branch" >/dev/null 2>&1; then
+            branch="${branch}-${GITHUB_RUN_ID}"
+          fi
+          git checkout -b "$branch"
+          bot_id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Write the prompt
+        run: |
+          {
+            printf 'Work on GitHub issue #%s in %s.\n\n' "$ISSUE_NUMBER" "$REPO"
+            printf 'Title: %s\n\n' "$ISSUE_TITLE"
+            printf 'Issue body:\n%s\n\n' "$ISSUE_BODY"
+            cat <<'RULES'
+          How to work:
+          - Follow AGENTS.md and CLAUDE.md in this repository if they exist.
+          - Stay within the issue's scope. If the issue is unclear or blocked, make no changes and explain why in your final message.
+          - Make the change on the current branch, run the project's tests and checks, and commit with clear messages.
+          - Do not push, do not open pull requests, and do not change anything under .github/workflows.
+          - End with a short summary of what you changed, how you tested it, and anything a reviewer should check.
+          RULES
+          } > "$RUNNER_TEMP/prompt.md"
+
+      - name: Run the agent
+        run: |
+          summary="$RUNNER_TEMP/summary.md"
+          prompt="$(cat "$RUNNER_TEMP/prompt.md")"
+          case "$WORKER" in
+            claude-sub)
+              # A subscription lane must never hold an API key (PRD rule).
+              if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ]; then
+                echo "::error::The claude-sub runner has an API key in its environment. Remove it." ; exit 1
+              fi
+              [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || { echo "::error::CLAUDE_CODE_OAUTH_TOKEN is not set on this runner."; exit 1; }
+              claude -p "$prompt" --permission-mode bypassPermissions --max-turns "$MAX_TURNS" --output-format text > "$summary"
+              ;;
+            claude-api)
+              [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::ANTHROPIC_API_KEY is not set on this runner."; exit 1; }
+              claude -p "$prompt" --permission-mode bypassPermissions --max-turns "$MAX_TURNS" --output-format text > "$summary"
+              ;;
+            codex-sub|codex-api)
+              if [ "$WORKER" = codex-sub ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; }; then
+                echo "::error::The codex-sub runner has an API key in its environment. Remove it." ; exit 1
+              fi
+              codex login status >/dev/null 2>&1 || { echo "::error::Codex is not logged in on this runner."; exit 1; }
+              # The runner container is the sandbox, so Codex's own sandbox is bypassed.
+              codex exec --dangerously-bypass-approvals-and-sandbox --output-last-message "$summary" "$prompt"
+              ;;
+            ollama)
+              codex exec --oss --dangerously-bypass-approvals-and-sandbox --output-last-message "$summary" "$prompt"
+              ;;
+            *)
+              echo "::error::Unknown worker $WORKER" ; exit 1
+              ;;
+          esac
+
+      - name: Commit anything the agent left uncommitted
+        run: |
+          git add -A
+          git diff --cached --quiet || git commit -q -m "Work on #${ISSUE_NUMBER}: ${ISSUE_TITLE}"
+          if [ "$(git rev-list --count "origin/${BASE_BRANCH}..HEAD")" = 0 ]; then
+            echo "::error::The agent made no commits."; exit 1
+          fi
+          if git diff --name-only "origin/${BASE_BRANCH}...HEAD" | grep -q '^\.github/workflows/'; then
+            echo "::error::The agent changed workflow files; this lane does not push those."; exit 1
+          fi
+
+      - name: Push the branch and open a draft pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c http.extraHeader="AUTHORIZATION: basic $auth" push "https://github.com/${REPO}.git" "HEAD:refs/heads/${BRANCH}"
+          {
+            printf 'Closes #%s.\n\n' "$ISSUE_NUMBER"
+            printf 'Worked by the `%s` runner. Run: %s\n\n' "$WORKER" "$RUN_URL"
+            printf '### What the agent says it did\n\n'
+            if [ -s "$RUNNER_TEMP/summary.md" ]; then cat "$RUNNER_TEMP/summary.md"; else echo "(no summary)"; fi
+          } > "$RUNNER_TEMP/pr-body.md"
+          pr_url=$(gh pr create -R "$REPO" --draft --base "$BASE_BRANCH" --head "$BRANCH" --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/pr-body.md")
+          gh issue comment "$ISSUE_NUMBER" -R "$REPO" --body "Draft pull request: $pr_url"
+
+      - name: Clear the working label
+        if: always() && steps.app.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          gh issue edit "$ISSUE_NUMBER" -R "$REPO" --remove-label agent-working || true
+          if [ "$JOB_STATUS" != success ]; then
+            gh issue edit "$ISSUE_NUMBER" -R "$REPO" --add-label agent-failed || true
+            gh issue comment "$ISSUE_NUMBER" -R "$REPO" --body "The \`$WORKER\` run ended without a pull request ($JOB_STATUS). Log: $RUN_URL. Add \`agent-ready\` again to retry." || true
+          fi
