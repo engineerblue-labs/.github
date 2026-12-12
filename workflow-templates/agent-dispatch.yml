@@ -16,5 +16,5 @@ jobs:
     # Optional settings (defaults shown):
     # with:
     #   runner-group: ebl-agents          # '' = runners registered to this repo
-    #   noop-runner-label: ebl-claude-sub # where worker:noop runs
+    #   noop-runner-label: ebl-noop       # where worker:noop runs (a key-free runner)
     #   timeout-minutes: 90

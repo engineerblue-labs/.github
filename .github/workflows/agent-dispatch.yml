@@ -13,8 +13,8 @@ name: Agent dispatch (shared)
 #   worker:noop         No model at all: a smoke test of the whole flow (see below)
 #
 # The worker label picks the runner label ebl-<lane> (for example ebl-claude-sub) inside the
-# runner group. The noop lane has no runners of its own: it runs on the runner label in the
-# `noop-runner-label` input (default ebl-claude-sub), lists the repository, commits a small
+# runner group. The noop lane runs on the runner label in the `noop-runner-label` input
+# (default ebl-noop, a key-free runner), lists the repository, commits a small
 # run log on a branch and opens a draft pull request, with the same labels, comments and
 # Projects status as a real run. Set `runner-group` to an empty string to use runners
 # registered to the repository instead of an org runner group (for example in runner-smoke). Runners need only git and the lane's CLI; GitHub API calls use github-script.
@@ -24,8 +24,9 @@ name: Agent dispatch (shared)
 #
 # Credentials are kept apart:
 #   - runner registration lives only on the runner host (a separate runner App)
-#   - provider tokens and keys are org secrets; each run gets only its own lane's one
-#     (the Codex subscription login is a file on the codex-sub runner's own volume)
+#   - provider tokens and keys live only on the Nexus host: the launcher hands each lane's
+#     runner its own one at start (the Codex subscription login is a file on the codex-sub
+#     runner's own volume). This workflow takes no provider secrets from GitHub.
 #   - the agent GitHub App's client ID and private key are org secrets
 #
 # Guardrails: only an org member with write access to the repo can start a run; one run
@@ -45,9 +46,9 @@ on:
         type: string
         default: ebl-agents
       noop-runner-label:
-        description: Runner label the noop smoke-test lane runs on
+        description: Runner label the noop smoke-test lane runs on (a key-free runner)
         type: string
-        default: ebl-claude-sub
+        default: ebl-noop
       timeout-minutes:
         description: Longest the whole job may take (the agent step has its own per-lane limit)
         type: number
@@ -71,15 +72,6 @@ on:
       EBL_AGENT_APP_PRIVATE_KEY:
         description: Private key (PEM) of the org's agent GitHub App
         required: true
-      CLAUDE_CODE_OAUTH_TOKEN:
-        description: Claude subscription token from `claude setup-token` (claude-sub lane only)
-        required: false
-      ANTHROPIC_API_KEY:
-        description: Anthropic API key (claude-api lane only)
-        required: false
-      OPENAI_API_KEY:
-        description: OpenAI API key (codex-api lane only)
-        required: false
 
 jobs:
   work:
@@ -304,18 +296,11 @@ jobs:
         env:
           MAX_TURNS: ${{ steps.limits.outputs.turns }}
           BUDGET_USD: ${{ steps.limits.outputs.budget-usd }}
-          # Each lane gets only its own secret. Empty means "use what the runner already has".
-          EBL_SECRET_CLAUDE_TOKEN: ${{ env.WORKER == 'claude-sub' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-          EBL_SECRET_ANTHROPIC_KEY: ${{ env.WORKER == 'claude-api' && secrets.ANTHROPIC_API_KEY || '' }}
-          EBL_SECRET_OPENAI_KEY: ${{ env.WORKER == 'codex-api' && secrets.OPENAI_API_KEY || '' }}
         run: |
           summary="$RUNNER_TEMP/summary.md"
           prompt="$(cat "$RUNNER_TEMP/prompt.md")"
           die() { echo "::error::$1"; printf '%s\n' "$1" > "$RUNNER_TEMP/error.txt"; exit 1; }
-          [ -n "$EBL_SECRET_CLAUDE_TOKEN" ] && export CLAUDE_CODE_OAUTH_TOKEN="$EBL_SECRET_CLAUDE_TOKEN"
-          [ -n "$EBL_SECRET_ANTHROPIC_KEY" ] && export ANTHROPIC_API_KEY="$EBL_SECRET_ANTHROPIC_KEY"
-          openai_key="$EBL_SECRET_OPENAI_KEY"
-          unset EBL_SECRET_CLAUDE_TOKEN EBL_SECRET_ANTHROPIC_KEY EBL_SECRET_OPENAI_KEY
+          # Provider credentials come from the runner (set by the Nexus launcher), never from GitHub.
           status=0
           case "$WORKER" in
             claude-sub)
@@ -323,13 +308,13 @@ jobs:
               if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ]; then
                 die "The claude-sub runner has an API key in its environment. Remove it."
               fi
-              [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || die "No Claude subscription token: set the CLAUDE_CODE_OAUTH_TOKEN org secret."
+              [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || die "This claude-sub runner has no Claude subscription token; check its provider file on Nexus."
               claude -p "$prompt" --permission-mode bypassPermissions --max-turns "$MAX_TURNS" \
                 --output-format text > "$summary" || status=$?
               ;;
             claude-api)
               unset CLAUDE_CODE_OAUTH_TOKEN
-              [ -n "${ANTHROPIC_API_KEY:-}" ] || die "No Anthropic API key: set the ANTHROPIC_API_KEY org secret."
+              [ -n "${ANTHROPIC_API_KEY:-}" ] || die "This claude-api runner has no Anthropic API key; check its provider file on Nexus."
               budget=()
               [ -n "$BUDGET_USD" ] && budget=(--max-budget-usd "$BUDGET_USD")
               claude -p "$prompt" --permission-mode bypassPermissions --max-turns "$MAX_TURNS" "${budget[@]}" \
@@ -339,13 +324,13 @@ jobs:
               if [ "$WORKER" = codex-sub ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; }; then
                 die "The codex-sub runner has an API key in its environment. Remove it."
               fi
-              if [ -n "$openai_key" ]; then
-                # Log in with the API key into a throwaway Codex home, removed after the run.
+              if [ "$WORKER" = codex-api ]; then
+                [ -n "${OPENAI_API_KEY:-}" ] || die "This codex-api runner has no OpenAI API key; check its provider file on Nexus."
+                # Log in with the runner's API key into a throwaway Codex home, removed after the run.
                 CODEX_HOME="$(mktemp -d)"; export CODEX_HOME
                 trap 'rm -rf "$CODEX_HOME"' EXIT
-                printf '%s' "$openai_key" | codex login --with-api-key >/dev/null || die "Codex could not log in with the API key."
+                printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key >/dev/null || die "Codex could not log in with the API key."
               fi
-              unset openai_key
               codex login status >/dev/null 2>&1 || die "Codex is not logged in on this runner."
               # The runner container is the sandbox, so Codex's own sandbox is bypassed.
               codex exec --dangerously-bypass-approvals-and-sandbox --output-last-message "$summary" "$prompt" || status=$?
