@@ -1,6 +1,6 @@
 name: Agent dispatch
 
-# Label an issue agent-ready plus one worker:* label to send it to an agent runner.
+# Choose one worker:* label, then add agent-ready to dispatch the issue.
 # worker:noop is a smoke test: no model, it commits a small run log and opens a draft PR.
 on:
   issues:
@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   dispatch:
+    if: github.event.label.name == 'agent-ready'
     uses: engineerblue-labs/.github/.github/workflows/agent-dispatch.yml@main
     secrets:
       EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
