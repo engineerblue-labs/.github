@@ -104,6 +104,8 @@ jobs:
     permissions:
       contents: read
     env:
+      # Node 24 actions must explicitly use the Nexus runner's CONNECT proxy.
+      NODE_USE_ENV_PROXY: '1'
       WORKER: ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || (contains(github.event.issue.labels.*.name, 'worker:ollama') && 'ollama') || 'noop' }}
       REPO: ${{ github.repository }}
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
