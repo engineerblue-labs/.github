@@ -3,7 +3,7 @@ name: Agent dispatch (shared)
 # Sends a labeled issue to an agent worker on the org's self-hosted runners.
 #
 # A repo opts in with a small caller workflow (see workflow-templates/agent-dispatch.yml).
-# The job starts when an issue carries the ready label plus exactly one worker label:
+# Pick exactly one worker label, then add agent-ready to start the job:
 #
 #   worker:claude-sub   Claude Code on a Claude subscription login
 #   worker:claude-api   Claude Code on an Anthropic API key
@@ -74,29 +74,89 @@ on:
         required: true
 
 jobs:
-  work:
-    name: "#${{ github.event.issue.number }} on ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || (contains(github.event.issue.labels.*.name, 'worker:ollama') && 'ollama') || (contains(github.event.issue.labels.*.name, 'worker:noop') && 'noop') || 'none' }}"
-    # Start only when a person adds the ready label or a worker label, the issue then has
-    # the ready label and exactly one worker label, it is not already being worked, and
-    # the repository is private (self-hosted runners never serve public repos).
+  validate-ready:
+    name: Validate agent-ready
     if: >-
       github.event_name == 'issues' &&
       github.event.action == 'labeled' &&
       github.event.repository.private &&
       github.event.sender.type == 'User' &&
-      (github.event.label.name == 'agent-ready' || startsWith(github.event.label.name, 'worker:')) &&
-      contains(github.event.issue.labels.*.name, 'agent-ready') &&
-      !contains(github.event.issue.labels.*.name, 'agent-working') &&
-      contains(fromJSON('["true|false|false|false|false|false","false|true|false|false|false|false","false|false|true|false|false|false","false|false|false|true|false|false","false|false|false|false|true|false","false|false|false|false|false|true"]'),
-        format('{0}|{1}|{2}|{3}|{4}|{5}',
-          contains(github.event.issue.labels.*.name, 'worker:claude-sub'),
-          contains(github.event.issue.labels.*.name, 'worker:claude-api'),
-          contains(github.event.issue.labels.*.name, 'worker:codex-sub'),
-          contains(github.event.issue.labels.*.name, 'worker:codex-api'),
-          contains(github.event.issue.labels.*.name, 'worker:ollama'),
-          contains(github.event.issue.labels.*.name, 'worker:noop')))
-    # An org runner group plus the lane's label, or (runner-group empty) repository runners with that label.
-    runs-on: ${{ inputs.runner-group != '' && fromJSON(format('{{"group":"{0}","labels":["{1}"]}}', inputs.runner-group, (contains(github.event.issue.labels.*.name, 'worker:noop') && inputs.noop-runner-label) || (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'ebl-claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'ebl-claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'ebl-codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'ebl-codex-api') || 'ebl-ollama')) || fromJSON(format('["self-hosted","{0}"]', (contains(github.event.issue.labels.*.name, 'worker:noop') && inputs.noop-runner-label) || (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'ebl-claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'ebl-claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'ebl-codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'ebl-codex-api') || 'ebl-ollama')) }}
+      github.event.label.name == 'agent-ready' &&
+      github.event.issue.state == 'open' &&
+      !contains(github.event.issue.labels.*.name, 'agent-working')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      worker: ${{ steps.validate.outputs.worker }}
+    steps:
+      - name: Get a GitHub App token for the readiness check
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-members: read
+
+      - name: Verify clearance and worker selection
+        id: validate
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const username = context.payload.sender.login;
+            const issue_number = context.payload.issue.number;
+            try {
+              await github.rest.orgs.checkMembershipForUser({ org: owner, username });
+            } catch (error) {
+              if (![302, 404].includes(error.status)) throw error;
+              core.setFailed('Only organization members with repository write access can dispatch an agent.');
+              return;
+            }
+            const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+            if (!['admin', 'maintain', 'write'].includes(access.role_name)
+                && !['admin', 'write'].includes(access.permission)) {
+              core.setFailed('Only organization members with repository write access can dispatch an agent.');
+              return;
+            }
+
+            const lanes = new Set(['claude-sub', 'claude-api', 'codex-sub', 'codex-api', 'ollama', 'noop']);
+            const labelNames = issue => issue.labels.map(label => typeof label === 'string' ? label : label.name);
+            const selectedLane = labels => {
+              const workers = labels.filter(name => name.toLowerCase().startsWith('worker:'));
+              if (workers.length !== 1) return '';
+              const lane = workers[0].slice('worker:'.length);
+              return workers[0].startsWith('worker:') && lanes.has(lane) ? lane : '';
+            };
+            const eventLane = selectedLane(labelNames(context.payload.issue));
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+            const labels = labelNames(issue);
+            if (issue.state !== 'open' || !labels.includes('agent-ready') || labels.includes('agent-working')) return;
+            if (eventLane && eventLane === selectedLane(labels)) {
+              core.setOutput('worker', eventLane);
+              return;
+            }
+
+            try {
+              await github.rest.issues.removeLabel({ owner, repo, issue_number, name: 'agent-ready' });
+            } catch (error) {
+              if (error.status === 404) return;
+              throw error;
+            }
+            await github.rest.issues.createComment({
+              owner, repo, issue_number,
+              body: 'Choose exactly one supported `worker:*` label, then re-add `agent-ready`. No agent job was queued.',
+            });
+
+  work:
+    name: "#${{ github.event.issue.number }} on ${{ needs.validate-ready.outputs.worker }}"
+    needs: validate-ready
+    if: needs.validate-ready.outputs.worker != ''
+    # The hosted readiness check chooses the lane before scheduling a Nexus worker.
+    runs-on: ${{ inputs.runner-group != '' && fromJSON(format('{{"group":"{0}","labels":["{1}"]}}', inputs.runner-group, needs.validate-ready.outputs.worker == 'noop' && inputs.noop-runner-label || format('ebl-{0}', needs.validate-ready.outputs.worker))) || fromJSON(format('["self-hosted","{0}"]', needs.validate-ready.outputs.worker == 'noop' && inputs.noop-runner-label || format('ebl-{0}', needs.validate-ready.outputs.worker))) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
       group: agent-${{ github.repository }}-issue-${{ github.event.issue.number }}
@@ -106,7 +166,7 @@ jobs:
     env:
       # Node 24 actions must explicitly use the Nexus runner's CONNECT proxy.
       NODE_USE_ENV_PROXY: '1'
-      WORKER: ${{ (contains(github.event.issue.labels.*.name, 'worker:claude-sub') && 'claude-sub') || (contains(github.event.issue.labels.*.name, 'worker:claude-api') && 'claude-api') || (contains(github.event.issue.labels.*.name, 'worker:codex-sub') && 'codex-sub') || (contains(github.event.issue.labels.*.name, 'worker:codex-api') && 'codex-api') || (contains(github.event.issue.labels.*.name, 'worker:ollama') && 'ollama') || 'noop' }}
+      WORKER: ${{ needs.validate-ready.outputs.worker }}
       REPO: ${{ github.repository }}
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
       ISSUE_NUMBER: ${{ github.event.issue.number }}
@@ -215,6 +275,25 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const issue_number = Number(process.env.ISSUE_NUMBER);
+            // The issue may have changed while waiting in GitHub's runner queue.
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+            const current = issue.labels.map(label => typeof label === 'string' ? label : label.name);
+            const workers = current.filter(name => name.toLowerCase().startsWith('worker:'));
+            if (issue.state !== 'open' || !current.includes('agent-ready') || current.includes('agent-working')
+                || workers.length !== 1 || workers[0] !== `worker:${process.env.WORKER}`) {
+              core.setOutput('stale', 'true');
+              core.notice('The ready request is no longer current. No agent will be run.');
+              return;
+            }
+            try {
+              await github.rest.issues.removeLabel({ owner, repo, issue_number, name: 'agent-ready' });
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              core.setOutput('stale', 'true');
+              core.notice('The ready label was already removed. No agent will be run.');
+              return;
+            }
+            core.setOutput('claimed', 'true');
             const labels = [
               ['agent-working', 'FBCA04', 'An agent runner is working this issue'],
               ['agent-failed', 'D93F0B', 'The last agent run failed; see the issue comments'],
@@ -223,10 +302,8 @@ jobs:
               try { await github.rest.issues.createLabel({ owner, repo, name, color, description }); }
               catch (e) { if (e.status !== 422) throw e; }
             }
-            for (const name of ['agent-ready', 'agent-failed']) {
-              try { await github.rest.issues.removeLabel({ owner, repo, issue_number, name }); }
-              catch (e) { if (e.status !== 404) throw e; }
-            }
+            try { await github.rest.issues.removeLabel({ owner, repo, issue_number, name: 'agent-failed' }); }
+            catch (e) { if (e.status !== 404) throw e; }
             await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ['agent-working'] });
             await github.rest.issues.createComment({ owner, repo, issue_number,
               body: `Started in the \`${process.env.WORKER}\` pool (runner \`${process.env.RUNNER_NAME}\`). Run: ${process.env.RUN_URL}` });
@@ -234,6 +311,7 @@ jobs:
               { github, core, owner, repo, issue_number, wanted: ['In progress', 'Active'] });
 
       - name: Check out the repository
+        if: steps.mark.outputs.claimed == 'true'
         id: checkout
         uses: actions/checkout@v7
         with:
@@ -243,6 +321,7 @@ jobs:
           persist-credentials: false
 
       - name: Pick the branch name and commit identity
+        if: steps.mark.outputs.claimed == 'true'
         id: names
         uses: actions/github-script@v9
         env:
@@ -265,6 +344,7 @@ jobs:
             core.setOutput('git-email', `${user.id}+${bot}@users.noreply.github.com`);
 
       - name: Create the work branch
+        if: steps.mark.outputs.claimed == 'true'
         id: branch
         env:
           BRANCH: ${{ steps.names.outputs.branch }}
@@ -276,6 +356,7 @@ jobs:
           git config user.email "$GIT_EMAIL"
 
       - name: Write the prompt
+        if: steps.mark.outputs.claimed == 'true'
         id: prompt
         run: |
           {
@@ -293,6 +374,7 @@ jobs:
           } > "$RUNNER_TEMP/prompt.md"
 
       - name: Run the agent
+        if: steps.mark.outputs.claimed == 'true'
         id: agent
         timeout-minutes: ${{ fromJSON(steps.limits.outputs.minutes) }}
         env:
@@ -365,6 +447,7 @@ jobs:
           [ "$status" = 0 ] || die "The $WORKER agent exited with code $status."
 
       - name: Commit anything the agent left uncommitted
+        if: steps.mark.outputs.claimed == 'true'
         id: commit
         run: |
           die() { echo "::error::$1"; printf '%s\n' "$1" > "$RUNNER_TEMP/error.txt"; exit 1; }
@@ -378,6 +461,7 @@ jobs:
           fi
 
       - name: Push the branch
+        if: steps.mark.outputs.claimed == 'true'
         id: push
         env:
           APP_TOKEN: ${{ steps.app.outputs.token }}
@@ -387,6 +471,7 @@ jobs:
           git -c http.extraHeader="AUTHORIZATION: basic $auth" push "https://github.com/${REPO}.git" "HEAD:refs/heads/${BRANCH}"
 
       - name: Open a draft pull request
+        if: steps.mark.outputs.claimed == 'true'
         id: pr
         uses: actions/github-script@v9
         env:
@@ -415,7 +500,7 @@ jobs:
               { github, core, owner, repo, issue_number, wanted: ['In review'] });
 
       - name: Clear the working label
-        if: always() && steps.app.outputs.token != ''
+        if: always() && steps.app.outputs.token != '' && steps.mark.outputs.stale != 'true'
         uses: actions/github-script@v9
         env:
           JOB_STATUS: ${{ job.status }}
