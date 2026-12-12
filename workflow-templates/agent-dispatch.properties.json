@@ -1,0 +1,6 @@
+{
+  "name": "Agent dispatch (EngineerBlue Labs)",
+  "description": "Send issues labeled agent-ready plus a worker label to the org's agent runners",
+  "iconName": "octicon issue-opened",
+  "categories": ["Automation"]
+}
