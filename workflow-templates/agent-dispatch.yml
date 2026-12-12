@@ -12,7 +12,9 @@ permissions:
 jobs:
   dispatch:
     uses: engineerblue-labs/.github/.github/workflows/agent-dispatch.yml@main
-    secrets: inherit
+    secrets:
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
     # Optional settings (defaults shown):
     # with:
     #   runner-group: ebl-agents          # '' = runners registered to this repo
