@@ -17,7 +17,7 @@ LABELS=(
   "agent-ready|0E8A16|Ready for an agent: add one worker label too"
   "agent-working|FBCA04|An agent runner is working this issue"
   "agent-failed|D93F0B|The last agent run failed; see the issue comments"
-  "agent-review-loop|1D76DB|Opt in to the bounded cross-vendor subscription review loop"
+  "agent-draft-only|1D76DB|Stop at a draft PR without automated cross-vendor review"
   "needs-human-review|D93F0B|Cross-vendor agent loop stopped and needs a maintainer"
   "agent-review-passed|0E8A16|Cross-vendor review passed for the recorded commit"
   "worker:claude-sub|5319E7|Claude Code on the Claude subscription"

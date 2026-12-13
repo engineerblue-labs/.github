@@ -50,7 +50,7 @@ on:
         type: string
         default: ebl-noop
       cross-vendor-review:
-        description: Opt in to bounded cross-vendor review on subscription lanes.
+        description: Caller supports follow-up review jobs. Subscription issues are reviewed unless labeled agent-draft-only.
         type: boolean
         default: false
       timeout-minutes:
@@ -106,6 +106,7 @@ jobs:
     permissions: {}
     outputs:
       worker: ${{ steps.validate.outputs.worker }}
+      review-loop: ${{ steps.validate.outputs.review-loop }}
     steps:
       - name: Get a GitHub App token for the readiness check
         id: app
@@ -120,6 +121,8 @@ jobs:
       - name: Verify clearance and worker selection
         id: validate
         uses: actions/github-script@v9
+        env:
+          CALLER_SUPPORTS_REVIEW: ${{ inputs.cross-vendor-review }}
         with:
           github-token: ${{ steps.app.outputs.token }}
           script: |
@@ -154,6 +157,12 @@ jobs:
             if (issue.state !== 'open' || !labels.includes('agent-ready') || labels.includes('agent-working')) return;
             if (eventLane && eventLane === selectedLane(labels)) {
               core.setOutput('worker', eventLane);
+              // A draft-only label present at dispatch or validation takes precedence.
+              const reviewEnabled = (enabled, lane, eventLabels, currentLabels) =>
+                enabled === 'true' && ['claude-sub', 'codex-sub'].includes(lane)
+                && ![...eventLabels, ...currentLabels].includes('agent-draft-only');
+              core.setOutput('review-loop',
+                reviewEnabled(process.env.CALLER_SUPPORTS_REVIEW, eventLane, labelNames(context.payload.issue), labels));
               return;
             }
 
@@ -191,9 +200,9 @@ jobs:
       # Node 24 actions must explicitly use the Nexus runner's CONNECT proxy.
       NODE_USE_ENV_PROXY: '1'
       WORKER: ${{ needs.validate-ready.outputs.worker }}
-      REVIEW_LOOP: ${{ inputs.cross-vendor-review && contains(fromJSON('["claude-sub","codex-sub"]'), needs.validate-ready.outputs.worker) }}
-      DEVELOPER_MODEL: ${{ inputs.cross-vendor-review && (needs.validate-ready.outputs.worker == 'claude-sub' && 'claude-haiku-5-5' || (needs.validate-ready.outputs.worker == 'codex-sub' && 'gpt-6.2-sol') || '') || '' }}
-      REVIEWER_MODEL: ${{ inputs.cross-vendor-review && (needs.validate-ready.outputs.worker == 'claude-sub' && 'gpt-6.2-sol' || (needs.validate-ready.outputs.worker == 'codex-sub' && 'claude-haiku-5-5') || '') || '' }}
+      REVIEW_LOOP: ${{ needs.validate-ready.outputs.review-loop }}
+      DEVELOPER_MODEL: ${{ needs.validate-ready.outputs.review-loop == 'true' && (needs.validate-ready.outputs.worker == 'claude-sub' && 'claude-haiku-5-5' || (needs.validate-ready.outputs.worker == 'codex-sub' && 'gpt-6.2-sol') || '') || '' }}
+      REVIEWER_MODEL: ${{ needs.validate-ready.outputs.review-loop == 'true' && (needs.validate-ready.outputs.worker == 'claude-sub' && 'gpt-6.2-sol' || (needs.validate-ready.outputs.worker == 'codex-sub' && 'claude-haiku-5-5') || '') || '' }}
       REPO: ${{ github.repository }}
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
       ISSUE_NUMBER: ${{ github.event.issue.number }}

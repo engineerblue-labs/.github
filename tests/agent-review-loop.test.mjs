@@ -75,3 +75,24 @@ test('Claude gets the enforced result schema and edits can name only files prese
   assert.ok(worker.includes('enum: data.files.map(file => file.path)'));
   assert.ok(worker.includes('!approved.has(edit.path)'));
 });
+
+test('standard caller defaults to review; the hosted gate honors draft-only', () => {
+  const caller = readFileSync(new URL('../workflow-templates/agent-dispatch.yml', import.meta.url), 'utf8');
+  const dispatch = readFileSync(new URL('../.github/workflows/agent-dispatch.yml', import.meta.url), 'utf8');
+  assert.match(caller, /^\s+cross-vendor-review: true$/m);
+  assert.doesNotMatch(caller, /'agent-review-loop'/);
+  assert.match(dispatch, /cross-vendor-review:\n[^\n]*\n\s+type: boolean\n\s+default: false/);
+  const logic = dispatch.match(/const reviewEnabled = [\s\S]+?;/)?.[0];
+  assert.ok(logic);
+  const shouldReview = Function(logic + '\nreturn reviewEnabled;')();
+  for (const lane of ['claude-sub', 'codex-sub']) {
+    assert.equal(shouldReview('true', lane, [], []), true);
+    assert.equal(shouldReview('true', lane, ['agent-draft-only'], []), false);
+    assert.equal(shouldReview('true', lane, [], ['agent-draft-only']), false);
+    assert.equal(shouldReview('true', lane, ['agent-review-loop', 'agent-draft-only'], []), false);
+    assert.equal(shouldReview('false', lane, [], []), false);
+  }
+  for (const lane of ['noop', 'ollama', 'claude-api', 'codex-api']) {
+    assert.equal(shouldReview('true', lane, [], []), false);
+  }
+});

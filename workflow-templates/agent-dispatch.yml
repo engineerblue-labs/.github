@@ -1,6 +1,7 @@
 name: Agent dispatch
 
 # Choose one worker:* label, then add agent-ready to dispatch the issue.
+# Subscription work is reviewed by default. Add agent-draft-only before agent-ready to skip review.
 on:
   issues:
     types: [labeled]
@@ -17,7 +18,7 @@ jobs:
     if: github.event.label.name == 'agent-ready'
     uses: engineerblue-labs/.github/.github/workflows/agent-dispatch.yml@main
     with:
-      cross-vendor-review: ${{ contains(github.event.issue.labels.*.name, 'agent-review-loop') }}
+      cross-vendor-review: true
     secrets:
       EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
       EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
