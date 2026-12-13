@@ -1,6 +1,8 @@
 {
   "name": "Agent dispatch (EngineerBlue Labs)",
-  "description": "Send issues labeled agent-ready plus a worker label to the org's agent runners",
+  "description": "Dispatch worker-labeled issues and optionally run cross-vendor review",
   "iconName": "octicon issue-opened",
-  "categories": ["Automation"]
+  "categories": [
+    "Automation"
+  ]
 }
