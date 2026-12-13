@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-const yaml = readFileSync(new URL('../.github/workflows/agent-dispatch.yml', import.meta.url), 'utf8');
+const yaml = readFileSync(new URL('../.github/workflows/agent-review-loop.yml', import.meta.url), 'utf8');
 const logic = yaml.split('// Pilot outcome logic (also exercised by the model-free contract tests).\n')[1]
   .split('            // End pilot outcome logic.')[0];
 const chooseOutcome = Function(logic + '\nreturn chooseOutcome;')();
@@ -39,8 +39,24 @@ test('human verdict, skipped and failed jobs fail closed', () => {
 });
 test('every fix requires an actionable review and every later review needs its fix', () => {
   for (let i=1; i<=3; i++) {
-    assert.match(yaml,new RegExp('fix-'+i+':\\s+needs: \\[work, review-'+i+'\\]\\s+if: needs.review-'+i+"\\.outputs\\.verdict == 'fix'"));
-    assert.match(yaml,new RegExp('review-'+(i+1)+':\\s+needs: \\[work, fix-'+i+'\\]\\s+if: needs.fix-'+i+"\\.outputs\\.verdict == 'fixed'"));
+    assert.match(yaml,new RegExp('fix-'+i+':\\s+needs: \\[review-'+i+'\\]\\s+if: needs.review-'+i+"\\.outputs\\.verdict == 'fix'"));
+    assert.match(yaml,new RegExp('review-'+(i+1)+':\\s+needs: \\[fix-'+i+'\\]\\s+if: needs.fix-'+i+"\\.outputs\\.verdict == 'fixed'"));
   }
-  assert.match(yaml,/needs: \[work, review-1, fix-1, review-2, fix-2, review-3, fix-3, review-4\]/);
+  assert.match(yaml,/needs: \[review-1, fix-1, review-2, fix-2, review-3, fix-3, review-4\]/);
+});
+test('worker guards accept the exact Closes line written by live draft creation', () => {
+  const worker = readFileSync(new URL('../.github/workflows/agent-cycle-job.yml', import.meta.url), 'utf8');
+  const parent = readFileSync(new URL('../.github/workflows/agent-dispatch.yml', import.meta.url), 'utf8');
+  assert.ok(parent.includes('Closes #${issue_number}.'));
+  assert.equal(worker.match(/\[\.\]\?\$'/g)?.length, 2);
+  const closes = new RegExp('^Closes #114[.]?$', 'im');
+  assert.equal(closes.test('Closes #114.\n\nWorked by an app.'), true);
+  assert.equal(closes.test('Closes #1149.\n'), false);
+});
+test('legacy issue callers do not statically inherit new permissions', () => {
+  const parent = readFileSync(new URL('../.github/workflows/agent-dispatch.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(parent, /uses: .*agent-(cycle-job|review-loop)\.yml/);
+  assert.doesNotMatch(parent, /^\s*(checks|statuses|issues|pull-requests): read$/m);
+  assert.match(yaml, /needs-human-review/);
+  assert.doesNotMatch(yaml, /markPullRequestReadyForReview|mergePullRequest/);
 });
