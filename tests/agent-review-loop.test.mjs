@@ -60,3 +60,10 @@ test('legacy issue callers do not statically inherit new permissions', () => {
   assert.match(yaml, /needs-human-review/);
   assert.doesNotMatch(yaml, /markPullRequestReadyForReview|mergePullRequest/);
 });
+
+test('publisher uses the live GraphQL branchName input and the expected head', () => {
+  const worker = readFileSync(new URL('../.github/workflows/agent-cycle-job.yml', import.meta.url), 'utf8');
+  assert.match(worker, /branchName: BRANCH/);
+  assert.match(worker, /expectedHeadOid: HEAD/);
+  assert.doesNotMatch(worker, /refName:/);
+});

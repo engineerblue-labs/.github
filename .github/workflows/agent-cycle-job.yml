@@ -405,7 +405,7 @@ jobs:
             const approved = new Set(JSON.parse(process.env.EVIDENCE).files.filter(file => file.status !== 'removed').map(file => file.path));
             if (!paths.length || paths.length > 5 || paths.some(file => !approved.has(file))) throw new Error('Unsafe publisher path.');
             const input = {
-              branch: { repositoryNameWithOwner: owner + '/' + repo, refName: 'refs/heads/' + BRANCH },
+              branch: { repositoryNameWithOwner: owner + '/' + repo, branchName: BRANCH },
               expectedHeadOid: HEAD,
               message: { headline: 'Address review for #' + ISSUE },
               fileChanges: { additions: paths.map(file => ({
