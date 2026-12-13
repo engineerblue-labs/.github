@@ -397,27 +397,28 @@ jobs:
                 --output-format text > "$summary" || status=$?
               ;;
             claude-api)
-              unset CLAUDE_CODE_OAUTH_TOKEN
-              [ -n "${ANTHROPIC_API_KEY:-}" ] || die "This claude-api runner has no Anthropic API key; check its provider file on Nexus."
-              budget=()
-              [ -n "$BUDGET_USD" ] && budget=(--max-budget-usd "$BUDGET_USD")
-              claude -p "$prompt" --permission-mode bypassPermissions --max-turns "$MAX_TURNS" "${budget[@]}" \
-                --output-format text > "$summary" || status=$?
-              ;;
-            codex-sub|codex-api)
-              if [ "$WORKER" = codex-sub ] && { [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; }; then
-                die "The codex-sub runner has an API key in its environment. Remove it."
+              if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${CODEX_API_KEY:-}" ]; then
+                die "The claude-api runner must have only its Anthropic API key."
               fi
-              if [ "$WORKER" = codex-api ]; then
-                [ -n "${OPENAI_API_KEY:-}" ] || die "This codex-api runner has no OpenAI API key; check its provider file on Nexus."
-                # Log in with the runner's API key into a throwaway Codex home, removed after the run.
-                CODEX_HOME="$(mktemp -d)"; export CODEX_HOME
-                trap 'rm -rf "$CODEX_HOME"' EXIT
-                printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key >/dev/null || die "Codex could not log in with the API key."
+              [ -n "${ANTHROPIC_API_KEY:-}" ] || die "The claude-api runner has no Anthropic API key; check its provider file on Nexus."
+              command -v ebl-claude-api >/dev/null || die "Install the updated Claude API worker image on Nexus before enabling this lane."
+              ebl-claude-api "$RUNNER_TEMP/prompt.md" > "$summary" || status=$?
+              ;;
+            codex-sub)
+              if [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+                die "The codex-sub runner has an API key in its environment. Remove it."
               fi
               codex login status >/dev/null 2>&1 || die "Codex is not logged in on this runner."
               # The runner container is the sandbox, so Codex's own sandbox is bypassed.
               codex exec --dangerously-bypass-approvals-and-sandbox --output-last-message "$summary" "$prompt" || status=$?
+              ;;
+            codex-api)
+              if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ -n "${CODEX_API_KEY:-}" ]; then
+                die "The codex-api runner must have only its OpenAI API key."
+              fi
+              [ -n "${OPENAI_API_KEY:-}" ] || die "The codex-api runner has no OpenAI API key; check its provider file on Nexus."
+              command -v ebl-openai-responses >/dev/null || die "Install the updated OpenAI API worker image on Nexus before enabling this lane."
+              ebl-openai-responses --workspace "$GITHUB_WORKSPACE" --prompt-file "$RUNNER_TEMP/prompt.md" > "$summary" || status=$?
               ;;
             noop)
               # Smoke test: no model and no secrets. Prove the runner can read the
