@@ -67,3 +67,11 @@ test('publisher uses the live GraphQL branchName input and the expected head', (
   assert.match(worker, /expectedHeadOid: HEAD/);
   assert.doesNotMatch(worker, /refName:/);
 });
+
+test('Claude gets the enforced result schema and edits can name only files present in the PR', () => {
+  const worker = readFileSync(new URL('../.github/workflows/agent-cycle-job.yml', import.meta.url), 'utf8');
+  assert.ok(worker.includes('--json-schema'));
+  assert.ok(worker.includes('.structured_output | objects'));
+  assert.ok(worker.includes('enum: data.files.map(file => file.path)'));
+  assert.ok(worker.includes('!approved.has(edit.path)'));
+});
