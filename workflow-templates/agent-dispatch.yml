@@ -1,23 +1,38 @@
 name: Agent dispatch
 
 # Choose one worker:* label, then add agent-ready to dispatch the issue.
-# worker:noop is a smoke test: no model, it commits a small run log and opens a draft PR.
 on:
   issues:
     types: [labeled]
 
 permissions:
   contents: read
+  checks: read
+  issues: read
+  pull-requests: read
+  statuses: read
 
 jobs:
   dispatch:
     if: github.event.label.name == 'agent-ready'
     uses: engineerblue-labs/.github/.github/workflows/agent-dispatch.yml@main
+    with:
+      cross-vendor-review: ${{ contains(github.event.issue.labels.*.name, 'agent-review-loop') }}
     secrets:
       EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
       EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
-    # Optional settings (defaults shown):
-    # with:
-    #   runner-group: ebl-agents          # '' = runners registered to this repo
-    #   noop-runner-label: ebl-noop       # where worker:noop runs (a key-free runner)
-    #   timeout-minutes: 90
+
+  review-loop:
+    needs: dispatch
+    if: needs.dispatch.outputs.review-loop == 'true' && needs.dispatch.outputs.pr-number != ''
+    uses: engineerblue-labs/.github/.github/workflows/agent-review-loop.yml@main
+    with:
+      pull-number: ${{ fromJSON(needs.dispatch.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.dispatch.outputs.pr-head }}
+      developer-lane: ${{ needs.dispatch.outputs.developer-lane }}
+      developer-model: ${{ needs.dispatch.outputs.developer-model }}
+      reviewer-model: ${{ needs.dispatch.outputs.reviewer-model }}
+    secrets:
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
