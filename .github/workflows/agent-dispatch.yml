@@ -570,17 +570,17 @@ jobs:
     uses: ./.github/workflows/agent-cycle-job.yml
     with:
       mode: review
-      runner-group: ${ inputs.runner-group }
-      pull-number: ${ fromJSON(needs.work.outputs.pr-number || '0') }
-      issue-number: ${ github.event.issue.number }
-      head-sha: ${ needs.work.outputs.pr-head }
-      developer-lane: ${ needs.work.outputs.developer-lane }
-      developer-model: ${ needs.work.outputs.developer-model }
-      reviewer-model: ${ needs.work.outputs.reviewer-model }
+      runner-group: ${{ inputs.runner-group }}
+      pull-number: ${{ fromJSON(needs.work.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.work.outputs.pr-head }}
+      developer-lane: ${{ needs.work.outputs.developer-lane }}
+      developer-model: ${{ needs.work.outputs.developer-model }}
+      reviewer-model: ${{ needs.work.outputs.reviewer-model }}
       round: 1
     secrets:
-      EBL_AGENT_APP_CLIENT_ID: ${ secrets.EBL_AGENT_APP_CLIENT_ID }
-      EBL_AGENT_APP_PRIVATE_KEY: ${ secrets.EBL_AGENT_APP_PRIVATE_KEY }
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
 
   fix-1:
     needs: [work, review-1]
@@ -588,18 +588,18 @@ jobs:
     uses: ./.github/workflows/agent-cycle-job.yml
     with:
       mode: fix
-      runner-group: ${ inputs.runner-group }
-      pull-number: ${ fromJSON(needs.work.outputs.pr-number || '0') }
-      issue-number: ${ github.event.issue.number }
-      head-sha: ${ needs.review-1.outputs.head-sha }
-      developer-lane: ${ needs.work.outputs.developer-lane }
-      developer-model: ${ needs.work.outputs.developer-model }
-      reviewer-model: ${ needs.work.outputs.reviewer-model }
+      runner-group: ${{ inputs.runner-group }}
+      pull-number: ${{ fromJSON(needs.work.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.review-1.outputs.head-sha }}
+      developer-lane: ${{ needs.work.outputs.developer-lane }}
+      developer-model: ${{ needs.work.outputs.developer-model }}
+      reviewer-model: ${{ needs.work.outputs.reviewer-model }}
       round: 1
-      findings: ${ needs.review-1.outputs.findings }
+      findings: ${{ needs.review-1.outputs.findings }}
     secrets:
-      EBL_AGENT_APP_CLIENT_ID: ${ secrets.EBL_AGENT_APP_CLIENT_ID }
-      EBL_AGENT_APP_PRIVATE_KEY: ${ secrets.EBL_AGENT_APP_PRIVATE_KEY }
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
 
   review-2:
     needs: [work, fix-1]
@@ -607,17 +607,17 @@ jobs:
     uses: ./.github/workflows/agent-cycle-job.yml
     with:
       mode: review
-      runner-group: ${ inputs.runner-group }
-      pull-number: ${ fromJSON(needs.work.outputs.pr-number || '0') }
-      issue-number: ${ github.event.issue.number }
-      head-sha: ${ needs.fix-1.outputs.head-sha }
-      developer-lane: ${ needs.work.outputs.developer-lane }
-      developer-model: ${ needs.work.outputs.developer-model }
-      reviewer-model: ${ needs.work.outputs.reviewer-model }
+      runner-group: ${{ inputs.runner-group }}
+      pull-number: ${{ fromJSON(needs.work.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.fix-1.outputs.head-sha }}
+      developer-lane: ${{ needs.work.outputs.developer-lane }}
+      developer-model: ${{ needs.work.outputs.developer-model }}
+      reviewer-model: ${{ needs.work.outputs.reviewer-model }}
       round: 2
     secrets:
-      EBL_AGENT_APP_CLIENT_ID: ${ secrets.EBL_AGENT_APP_CLIENT_ID }
-      EBL_AGENT_APP_PRIVATE_KEY: ${ secrets.EBL_AGENT_APP_PRIVATE_KEY }
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
 
   fix-2:
     needs: [work, review-2]
@@ -625,18 +625,18 @@ jobs:
     uses: ./.github/workflows/agent-cycle-job.yml
     with:
       mode: fix
-      runner-group: ${ inputs.runner-group }
-      pull-number: ${ fromJSON(needs.work.outputs.pr-number || '0') }
-      issue-number: ${ github.event.issue.number }
-      head-sha: ${ needs.review-2.outputs.head-sha }
-      developer-lane: ${ needs.work.outputs.developer-lane }
-      developer-model: ${ needs.work.outputs.developer-model }
-      reviewer-model: ${ needs.work.outputs.reviewer-model }
+      runner-group: ${{ inputs.runner-group }}
+      pull-number: ${{ fromJSON(needs.work.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.review-2.outputs.head-sha }}
+      developer-lane: ${{ needs.work.outputs.developer-lane }}
+      developer-model: ${{ needs.work.outputs.developer-model }}
+      reviewer-model: ${{ needs.work.outputs.reviewer-model }}
       round: 2
-      findings: ${ needs.review-2.outputs.findings }
+      findings: ${{ needs.review-2.outputs.findings }}
     secrets:
-      EBL_AGENT_APP_CLIENT_ID: ${ secrets.EBL_AGENT_APP_CLIENT_ID }
-      EBL_AGENT_APP_PRIVATE_KEY: ${ secrets.EBL_AGENT_APP_PRIVATE_KEY }
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
 
   review-3:
     needs: [work, fix-2]
@@ -644,17 +644,17 @@ jobs:
     uses: ./.github/workflows/agent-cycle-job.yml
     with:
       mode: review
-      runner-group: ${ inputs.runner-group }
-      pull-number: ${ fromJSON(needs.work.outputs.pr-number || '0') }
-      issue-number: ${ github.event.issue.number }
-      head-sha: ${ needs.fix-2.outputs.head-sha }
-      developer-lane: ${ needs.work.outputs.developer-lane }
-      developer-model: ${ needs.work.outputs.developer-model }
-      reviewer-model: ${ needs.work.outputs.reviewer-model }
+      runner-group: ${{ inputs.runner-group }}
+      pull-number: ${{ fromJSON(needs.work.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.fix-2.outputs.head-sha }}
+      developer-lane: ${{ needs.work.outputs.developer-lane }}
+      developer-model: ${{ needs.work.outputs.developer-model }}
+      reviewer-model: ${{ needs.work.outputs.reviewer-model }}
       round: 3
     secrets:
-      EBL_AGENT_APP_CLIENT_ID: ${ secrets.EBL_AGENT_APP_CLIENT_ID }
-      EBL_AGENT_APP_PRIVATE_KEY: ${ secrets.EBL_AGENT_APP_PRIVATE_KEY }
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
 
   fix-3:
     needs: [work, review-3]
@@ -662,18 +662,18 @@ jobs:
     uses: ./.github/workflows/agent-cycle-job.yml
     with:
       mode: fix
-      runner-group: ${ inputs.runner-group }
-      pull-number: ${ fromJSON(needs.work.outputs.pr-number || '0') }
-      issue-number: ${ github.event.issue.number }
-      head-sha: ${ needs.review-3.outputs.head-sha }
-      developer-lane: ${ needs.work.outputs.developer-lane }
-      developer-model: ${ needs.work.outputs.developer-model }
-      reviewer-model: ${ needs.work.outputs.reviewer-model }
+      runner-group: ${{ inputs.runner-group }}
+      pull-number: ${{ fromJSON(needs.work.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.review-3.outputs.head-sha }}
+      developer-lane: ${{ needs.work.outputs.developer-lane }}
+      developer-model: ${{ needs.work.outputs.developer-model }}
+      reviewer-model: ${{ needs.work.outputs.reviewer-model }}
       round: 3
-      findings: ${ needs.review-3.outputs.findings }
+      findings: ${{ needs.review-3.outputs.findings }}
     secrets:
-      EBL_AGENT_APP_CLIENT_ID: ${ secrets.EBL_AGENT_APP_CLIENT_ID }
-      EBL_AGENT_APP_PRIVATE_KEY: ${ secrets.EBL_AGENT_APP_PRIVATE_KEY }
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
 
   review-4:
     needs: [work, fix-3]
@@ -681,17 +681,17 @@ jobs:
     uses: ./.github/workflows/agent-cycle-job.yml
     with:
       mode: review
-      runner-group: ${ inputs.runner-group }
-      pull-number: ${ fromJSON(needs.work.outputs.pr-number || '0') }
-      issue-number: ${ github.event.issue.number }
-      head-sha: ${ needs.fix-3.outputs.head-sha }
-      developer-lane: ${ needs.work.outputs.developer-lane }
-      developer-model: ${ needs.work.outputs.developer-model }
-      reviewer-model: ${ needs.work.outputs.reviewer-model }
+      runner-group: ${{ inputs.runner-group }}
+      pull-number: ${{ fromJSON(needs.work.outputs.pr-number || '0') }}
+      issue-number: ${{ github.event.issue.number }}
+      head-sha: ${{ needs.fix-3.outputs.head-sha }}
+      developer-lane: ${{ needs.work.outputs.developer-lane }}
+      developer-model: ${{ needs.work.outputs.developer-model }}
+      reviewer-model: ${{ needs.work.outputs.reviewer-model }}
       round: 4
     secrets:
-      EBL_AGENT_APP_CLIENT_ID: ${ secrets.EBL_AGENT_APP_CLIENT_ID }
-      EBL_AGENT_APP_PRIVATE_KEY: ${ secrets.EBL_AGENT_APP_PRIVATE_KEY }
+      EBL_AGENT_APP_CLIENT_ID: ${{ secrets.EBL_AGENT_APP_CLIENT_ID }}
+      EBL_AGENT_APP_PRIVATE_KEY: ${{ secrets.EBL_AGENT_APP_PRIVATE_KEY }}
 
   review-finish:
     name: Record review outcome without merging
