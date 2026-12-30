@@ -11,8 +11,6 @@ It centralizes default community health files, templates, and reusable automatio
 - Default issue templates and pull request template
 - CODEOWNERS and funding metadata
 - Dependabot configuration
-- Reusable GitHub Actions workflow
-- Workflow template for bootstrapping new repositories
 - Composite action for shared setup logic
 
 ## How to use
@@ -36,6 +34,4 @@ The organization profile content is sourced from:
 - CODEOWNERS: `/.github/CODEOWNERS`
 
 ### Actions sharing
-- Reusable workflow: `/.github/workflows/reusable-ci.yml`
-- Workflow template: `/.github/workflow-templates/*`
 - Composite action: `/.github/actions/setup-node-project/action.yml`
